@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#58B8FF"/>
+      <stop offset="100%" stop-color="#B8ECFF"/>
+    </linearGradient>
+    <linearGradient id="grass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7EE068"/>
+      <stop offset="100%" stop-color="#48B84E"/>
+    </linearGradient>
+  </defs>
+  <rect width="192" height="192" rx="42" fill="url(#sky)"/>
+  <!-- Rainbow -->
+  <path d="M26 116 A70 70 0 0 1 166 116" fill="none" stroke="#FF6B6B" stroke-width="11" stroke-linecap="round"/>
+  <path d="M36 116 A60 60 0 0 1 156 116" fill="none" stroke="#FFD166" stroke-width="11" stroke-linecap="round"/>
+  <path d="M46 116 A50 50 0 0 1 146 116" fill="none" stroke="#6BCB77" stroke-width="11" stroke-linecap="round"/>
+  <path d="M56 116 A40 40 0 0 1 136 116" fill="none" stroke="#4D96FF" stroke-width="10" stroke-linecap="round"/>
+  <!-- Island -->
+  <ellipse cx="96" cy="146" rx="84" ry="44" fill="url(#grass)"/>
+  <!-- Cute Train Body -->
+  <rect x="46" y="88" width="94" height="46" rx="16" fill="#FF6B6B"/>
+  <rect x="92" y="66" width="44" height="44" rx="12" fill="#FF8E53"/>
+  <rect x="102" y="76" width="24" height="20" rx="6" fill="#FFF8E7"/>
+  <!-- Chimney -->
+  <rect x="58" y="64" width="16" height="26" rx="6" fill="#FFD166"/>
+  <circle cx="66" cy="50" r="10" fill="#FFFFFF" opacity="0.92"/>
+  <circle cx="54" cy="38" r="7" fill="#FFFFFF" opacity="0.82"/>
+  <!-- Pinyin "a" badge on train -->
+  <circle cx="72" cy="111" r="16" fill="#FFFDF5"/>
+  <text x="72" y="119" text-anchor="middle" font-family="Comic Sans MS, Chalkboard SE, sans-serif" font-size="26" font-weight="bold" fill="#FF5A5F">a</text>
+  <!-- Wheels -->
+  <circle cx="68" cy="138" r="13" fill="#3A405A"/>
+  <circle cx="68" cy="138" r="5" fill="#FFD166"/>
+  <circle cx="118" cy="138" r="15" fill="#3A405A"/>
+  <circle cx="118" cy="138" r="6" fill="#FFD166"/>
+  <!-- Star -->
+  <path d="M150 38 l4 9 10 1 -7 7 2 10 -9-5 -9 5 2-10 -7-7 10-1z" fill="#FFE066" stroke="#FF9F1C" stroke-width="2"/>
+</svg>

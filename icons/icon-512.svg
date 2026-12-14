@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#4FA8FF"/>
+      <stop offset="100%" stop-color="#C4F1FF"/>
+    </linearGradient>
+    <linearGradient id="grass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#83E56D"/>
+      <stop offset="100%" stop-color="#45B64C"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#sky)"/>
+  <!-- Clouds -->
+  <g fill="#FFFFFF" opacity="0.9">
+    <circle cx="96" cy="96" r="28"/><circle cx="128" cy="90" r="34"/><circle cx="158" cy="100" r="24"/>
+    <circle cx="384" cy="112" r="26"/><circle cx="416" cy="106" r="32"/><circle cx="444" cy="116" r="22"/>
+  </g>
+  <!-- Rainbow -->
+  <path d="M68 308 A188 188 0 0 1 444 308" fill="none" stroke="#FF6B6B" stroke-width="28" stroke-linecap="round"/>
+  <path d="M96 308 A160 160 0 0 1 416 308" fill="none" stroke="#FFD166" stroke-width="28" stroke-linecap="round"/>
+  <path d="M124 308 A132 132 0 0 1 388 308" fill="none" stroke="#6BCB77" stroke-width="28" stroke-linecap="round"/>
+  <path d="M152 308 A104 104 0 0 1 360 308" fill="none" stroke="#4D96FF" stroke-width="26" stroke-linecap="round"/>
+  <!-- Island -->
+  <ellipse cx="256" cy="396" rx="228" ry="118" fill="url(#grass)"/>
+  <!-- Train -->
+  <rect x="116" y="232" width="256" height="124" rx="40" fill="#FF6B6B"/>
+  <rect x="242" y="170" width="122" height="122" rx="30" fill="#FF8E53"/>
+  <rect x="268" y="196" width="70" height="54" rx="16" fill="#FFF9E8"/>
+  <!-- Bear Conductor inside window -->
+  <circle cx="286" cy="216" r="9" fill="#B56E3B"/>
+  <circle cx="320" cy="216" r="9" fill="#B56E3B"/>
+  <circle cx="303" cy="230" r="20" fill="#C97E47"/>
+  <ellipse cx="303" cy="236" rx="10" ry="7" fill="#F8DEC2"/>
+  <circle cx="296" cy="226" r="2.8" fill="#2B2D42"/>
+  <circle cx="310" cy="226" r="2.8" fill="#2B2D42"/>
+  <circle cx="303" cy="233" r="3.2" fill="#3D2B1F"/>
+  <!-- Chimney & steam -->
+  <rect x="150" y="168" width="44" height="68" rx="14" fill="#FFD166"/>
+  <circle cx="172" cy="134" r="26" fill="#FFFFFF" opacity="0.94"/>
+  <circle cx="142" cy="98" r="19" fill="#FFFFFF" opacity="0.82"/>
+  <!-- Pinyin "a" badge -->
+  <circle cx="188" cy="296" r="44" fill="#FFFDF5"/>
+  <text x="188" y="316" text-anchor="middle" font-family="Comic Sans MS, Chalkboard SE, sans-serif" font-size="70" font-weight="bold" fill="#FF5A5F">a</text>
+  <!-- Wheels -->
+  <circle cx="178" cy="368" r="34" fill="#3A405A"/>
+  <circle cx="178" cy="368" r="14" fill="#FFD166"/>
+  <circle cx="316" cy="368" r="40" fill="#3A405A"/>
+  <circle cx="316" cy="368" r="16" fill="#FFD166"/>
+  <!-- Star -->
+  <path d="M402 96 l11 24 26 3 -19 18 5 26 -23-13 -23 13 5-26 -19-18 26-3z" fill="#FFE066" stroke="#FF9F1C" stroke-width="5"/>
+</svg>
