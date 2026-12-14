@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pinyin-island-v5';
+const CACHE_NAME = 'pinyin-island-v6';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -31,24 +31,79 @@ try {
   AUDIO_ASSETS = [];
 }
 
-const ALL_ASSETS = CORE_ASSETS.concat(AUDIO_ASSETS);
-
+// 核心文件立即预缓存（秒装成功），398 条 MP3 分批后台预缓存避免移动端单次安装超时
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ALL_ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS)).then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+      .then(() => precacheAudioInChunks())
   );
 });
 
+async function precacheAudioInChunks() {
+  if (!AUDIO_ASSETS.length) return;
+  const cache = await caches.open(CACHE_NAME);
+  const chunkSize = 20;
+  for (let i = 0; i < AUDIO_ASSETS.length; i += chunkSize) {
+    const slice = AUDIO_ASSETS.slice(i, i + chunkSize);
+    await Promise.all(
+      slice.map(async (url) => {
+        try {
+          const hit = await cache.match(url);
+          if (!hit) {
+            const resp = await fetch(url);
+            if (resp && resp.ok) await cache.put(url, resp);
+          }
+        } catch (e) {}
+      })
+    );
+  }
+}
+
+// 正确处理 iOS / iPadOS Safari 对 MP3 的 Range 请求
+async function buildRangeResponse(response, rangeHeader) {
+  const buf = await response.arrayBuffer();
+  const total = buf.byteLength;
+  const match = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
+  if (!match) {
+    return new Response(buf, { status: 200, headers: response.headers });
+  }
+  const start = parseInt(match[1], 10);
+  const end = match[2] ? Math.min(parseInt(match[2], 10), total - 1) : total - 1;
+  const sliced = buf.slice(start, end + 1);
+  return new Response(sliced, {
+    status: 206,
+    statusText: 'Partial Content',
+    headers: {
+      'Content-Type': response.headers.get('Content-Type') || 'audio/mpeg',
+      'Content-Range': `bytes ${start}-${end}/${total}`,
+      'Content-Length': String(sliced.byteLength),
+      'Accept-Ranges': 'bytes'
+    }
+  });
+}
+
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+
+  const rangeHeader = event.request.headers.get('range');
+  if (rangeHeader) {
+    event.respondWith(
+      caches.match(event.request.url).then((cached) => {
+        if (cached) return buildRangeResponse(cached, rangeHeader);
+        return fetch(event.request);
+      })
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((cached) => {
       if (cached) return cached;
