@@ -10,6 +10,7 @@
 
 window.PINYIN_AUDIO = (function () {
   const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
+  const CACHE_FALLBACK = 'pinyin-island-v9';
   const isHttpOrigin = /^https?:$/.test(window.location.protocol);
 
   let audioCtx = null;
@@ -19,6 +20,8 @@ window.PINYIN_AUDIO = (function () {
   let activeSourceNode = null;
   let zhVoices = [];
   let speakSeqId = 0;
+  let lastUserPlayAt = 0;
+  let downloadingAll = false;
 
   const blobUrlCache = new Map();
   const pendingBlobFetches = new Map();
@@ -259,6 +262,7 @@ window.PINYIN_AUDIO = (function () {
     if (options.cancel !== false) {
       stopSpeak();
     }
+    lastUserPlayAt = Date.now();
     const mySeq = speakSeqId;
     const settings = window.PINYIN_STORAGE.getState().settings;
     const desiredRate = options.rate || settings.rate || 0.85;
@@ -295,6 +299,7 @@ window.PINYIN_AUDIO = (function () {
     if (options.cancel !== false) {
       stopSpeak();
     }
+    lastUserPlayAt = Date.now();
     const mySeq = speakSeqId;
     const settings = window.PINYIN_STORAGE.getState().settings;
 
@@ -496,12 +501,148 @@ window.PINYIN_AUDIO = (function () {
     osc.stop(now + dur + 0.03);
   }
 
+  // ---- 离线语音包全量缓存与温和后台预缓存 ----
+  function getAllPackUrls() {
+    const files = getPack().files || {};
+    return Object.values(files).map((f) => './audio/' + f);
+  }
+
+  async function openActiveCache() {
+    if (!('caches' in window)) return null;
+    try {
+      const keys = await caches.keys();
+      const target = keys.find((k) => k.startsWith('pinyin-island-')) || CACHE_FALLBACK;
+      return await caches.open(target);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function getCacheProgress() {
+    const urls = getAllPackUrls();
+    const total = urls.length;
+    if (!isHttpOrigin || !total || !('caches' in window)) {
+      return { cached: isHttpOrigin ? 0 : total, total, supported: isHttpOrigin && ('caches' in window) };
+    }
+    const cache = await openActiveCache();
+    if (!cache) return { cached: 0, total, supported: false };
+    let cached = 0;
+    const reqKeys = await cache.keys();
+    const cachedSet = new Set(reqKeys.map((r) => {
+      try { return new URL(r.url).pathname; } catch (e) { return r.url; }
+    }));
+    urls.forEach((u) => {
+      try {
+        const p = new URL(u, window.location.href).pathname;
+        if (cachedSet.has(p)) cached += 1;
+      } catch (e) {}
+    });
+    return { cached, total, supported: true };
+  }
+
+  async function downloadAllOffline(onProgress) {
+    if (downloadingAll) return { busy: true };
+    const urls = getAllPackUrls();
+    const total = urls.length;
+    if (!isHttpOrigin || !('caches' in window)) {
+      if (onProgress) onProgress({ cached: total, total, failed: 0, done: true });
+      return { cached: total, total, failed: 0, done: true };
+    }
+
+    downloadingAll = true;
+    const cache = await openActiveCache();
+    if (!cache) {
+      downloadingAll = false;
+      return { cached: 0, total, failed: total, done: true };
+    }
+
+    const reqKeys = await cache.keys();
+    const cachedSet = new Set(reqKeys.map((r) => {
+      try { return new URL(r.url).pathname; } catch (e) { return r.url; }
+    }));
+
+    const missing = [];
+    let cached = 0;
+    urls.forEach((u) => {
+      const p = new URL(u, window.location.href).pathname;
+      if (cachedSet.has(p)) cached += 1;
+      else missing.push(u);
+    });
+
+    let failed = 0;
+    if (onProgress) onProgress({ cached, total, failed, done: missing.length === 0 });
+
+    const batchSize = 3;
+    for (let i = 0; i < missing.length; i += batchSize) {
+      // 如果宝宝刚好点了发声，稍微让路 500ms
+      if (Date.now() - lastUserPlayAt < 1000) {
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      const slice = missing.slice(i, i + batchSize);
+      await Promise.all(
+        slice.map(async (url) => {
+          try {
+            const resp = await fetch(url);
+            if (resp && resp.ok) {
+              await cache.put(url, resp.clone());
+              cached += 1;
+            } else {
+              failed += 1;
+            }
+          } catch (e) {
+            failed += 1;
+          }
+        })
+      );
+      if (onProgress) onProgress({ cached, total, failed, done: false });
+      await new Promise((r) => setTimeout(r, 70));
+    }
+
+    downloadingAll = false;
+    const result = { cached, total, failed, done: true };
+    if (onProgress) onProgress(result);
+    return result;
+  }
+
+  // 页面打开 8 秒后，极其温和地逐条后台预缓存 29 个核心字母（每次 1 个，宝宝点屏立刻让路）
+  function startGentlePrefetch() {
+    if (!isHttpOrigin || !('caches' in window)) return;
+    setTimeout(async () => {
+      const files = getPack().files || {};
+      const coreKeys = Object.keys(files).filter((k) => k.startsWith('letter_') || k.startsWith('prompt_'));
+      if (!coreKeys.length) return;
+      const cache = await openActiveCache();
+      if (!cache) return;
+      for (let i = 0; i < coreKeys.length; i++) {
+        if (downloadingAll) return;
+        while (Date.now() - lastUserPlayAt < 2000) {
+          await new Promise((r) => setTimeout(r, 600));
+        }
+        const url = './audio/' + files[coreKeys[i]];
+        try {
+          const hit = await cache.match(url);
+          if (!hit) {
+            const resp = await fetch(url);
+            if (resp && resp.ok) await cache.put(url, resp);
+            await new Promise((r) => setTimeout(r, 450));
+          }
+        } catch (e) {
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+      }
+    }, 8000);
+  }
+  startGentlePrefetch();
+
   return {
     refreshVoices,
     getVoices: () => (zhVoices.length ? zhVoices : refreshVoices()),
     getPack,
     getPackCount,
     isAudioPackEnabled,
+    isDownloadingAll: () => downloadingAll,
+    getCacheProgress,
+    downloadAllOffline,
     safeKey,
     unlockAudio,
     playClip,
