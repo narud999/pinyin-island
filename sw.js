@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pinyin-island-v8';
+const CACHE_NAME = 'pinyin-island-v9';
 const CORE_ASSETS = [
   './',
   './index.html',
