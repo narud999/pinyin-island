@@ -1,15 +1,25 @@
 /* ==========================================================================
-   拼音探险岛 - 语音朗读与童趣合成音效引擎
-   1. 优先播放火山引擎等离线语音包 (audio/*.mp3，兼容 file:// 与 PWA 离线)
-   2. 自动兜底 Web Speech API 中文语音 + 同音字矫正（杜绝英文读字母）
-   3. Web Audio API 零素材实时合成音效 + 五度调值四声滑音
+   拼音探险岛 - 语音朗读与童趣合成音效引擎（全面兼容 iPad / iPhone Safari）
+   1. 首次触摸自动解锁 AudioContext，彻底解决 iOS/iPadOS 自动播放静音限制
+   2. 在 http/https 下通过 fetch + Web Audio decodeAudioData 播放离线 MP3
+      （彻底绕开 iPad Safari <audio> + Service Worker Range 请求无声的坑！）
+   3. 在 file:// 双击打开时自动降级为复用单个 <audio> 实例，无 CORS 报错
+   4. 未覆盖文本兜底 Web Speech API 中文语音 + Web Audio 合成童趣音效
    ========================================================================== */
 
 window.PINYIN_AUDIO = (function () {
   let audioCtx = null;
+  let audioUnlocked = false;
   let zhVoices = [];
   let speakSeqId = 0;
+
+  let activeSourceNode = null;
   let activeAudioEl = null;
+  let sharedAudioEl = null;
+
+  const decodedBuffers = new Map();
+  const pendingDecodes = new Map();
+  const isHttpOrigin = /^https?:$/.test(window.location.protocol);
 
   function getCtx() {
     if (!audioCtx) {
@@ -21,6 +31,38 @@ window.PINYIN_AUDIO = (function () {
     }
     return audioCtx;
   }
+
+  function getSharedAudio() {
+    if (!sharedAudioEl) {
+      sharedAudioEl = new Audio();
+      sharedAudioEl.preload = 'auto';
+      sharedAudioEl.setAttribute('playsinline', '');
+      sharedAudioEl.setAttribute('webkit-playsinline', '');
+    }
+    return sharedAudioEl;
+  }
+
+  // 在 iPad / iPhone Safari 上，必须在首次用户触摸时同步解锁 AudioContext
+  function unlockAudio() {
+    const ctx = getCtx();
+    if (ctx && !audioUnlocked) {
+      try {
+        if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+        const silentBuf = ctx.createBuffer(1, 1, 22050);
+        const src = ctx.createBufferSource();
+        src.buffer = silentBuf;
+        src.connect(ctx.destination);
+        src.start(0);
+        audioUnlocked = true;
+      } catch (e) {}
+    } else if (ctx && ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+  }
+
+  ['touchstart', 'pointerdown', 'mousedown', 'click'].forEach((evt) => {
+    window.addEventListener(evt, unlockAudio, { capture: true, passive: true });
+  });
 
   function isSfxEnabled() {
     return window.PINYIN_STORAGE.getState().settings.sfx !== false;
@@ -87,12 +129,19 @@ window.PINYIN_AUDIO = (function () {
 
   function stopSpeak() {
     speakSeqId += 1;
+    if (activeSourceNode) {
+      try {
+        activeSourceNode.onended = null;
+        activeSourceNode.stop(0);
+        activeSourceNode.disconnect();
+      } catch (e) {}
+      activeSourceNode = null;
+    }
     if (activeAudioEl) {
       try {
         activeAudioEl.onended = null;
         activeAudioEl.onerror = null;
         activeAudioEl.pause();
-        activeAudioEl.currentTime = 0;
       } catch (e) {}
       activeAudioEl = null;
     }
@@ -101,25 +150,60 @@ window.PINYIN_AUDIO = (function () {
     }
   }
 
-  // 播放离线 MP3 片段；若文件不存在或播放失败则平滑回退到浏览器中文语音
-  function playClip(clipKey, fallbackText, opts) {
-    const options = opts || {};
-    const url = getClipUrl(clipKey);
-    if (!url) {
-      speak(fallbackText, options);
-      return;
-    }
+  // 兼容老版 iPadOS Safari 的 decodeAudioData 回调/Promise 双写法
+  function decodeAudioCompat(ctx, arrayBuf) {
+    return new Promise((resolve, reject) => {
+      try {
+        const res = ctx.decodeAudioData(
+          arrayBuf.slice(0),
+          (decoded) => resolve(decoded),
+          (err) => reject(err || new Error('decode failed'))
+        );
+        if (res && typeof res.then === 'function') {
+          res.then(resolve).catch(reject);
+        }
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
 
-    if (options.cancel !== false) {
-      stopSpeak();
+  function loadDecodedBuffer(url) {
+    if (decodedBuffers.has(url)) {
+      return Promise.resolve(decodedBuffers.get(url));
     }
-    const mySeq = speakSeqId;
-    const settings = window.PINYIN_STORAGE.getState().settings;
-    const desiredRate = options.rate || settings.rate || 0.85;
-    // MP3 默认已按儿童友好速度合成，播放速率温和微调
-    const playbackRate = desiredRate <= 0.72 ? 0.82 : desiredRate >= 0.95 ? 1.08 : 1.0;
+    if (pendingDecodes.has(url)) {
+      return pendingDecodes.get(url);
+    }
+    const ctx = getCtx();
+    if (!ctx) return Promise.reject(new Error('No AudioContext'));
 
-    const audio = new Audio(url);
+    const p = fetch(url)
+      .then((resp) => {
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.arrayBuffer();
+      })
+      .then((buf) => decodeAudioCompat(ctx, buf))
+      .then((audioBuf) => {
+        decodedBuffers.set(url, audioBuf);
+        pendingDecodes.delete(url);
+        return audioBuf;
+      })
+      .catch((err) => {
+        pendingDecodes.delete(url);
+        throw err;
+      });
+
+    pendingDecodes.set(url, p);
+    return p;
+  }
+
+  function playViaHtmlAudio(url, playbackRate, mySeq, fallbackText, options) {
+    const audio = getSharedAudio();
+    audio.onended = null;
+    audio.onerror = null;
+    audio.pause();
+    audio.src = url;
     audio.playbackRate = playbackRate;
     activeAudioEl = audio;
 
@@ -151,6 +235,68 @@ window.PINYIN_AUDIO = (function () {
         }
       });
     }
+  }
+
+  // 播放离线 MP3 片段（http/https 走 Web Audio 解码播放，100% 解决 iPad Safari 无声）
+  function playClip(clipKey, fallbackText, opts) {
+    const options = opts || {};
+    const url = getClipUrl(clipKey);
+    if (!url) {
+      speak(fallbackText, options);
+      return;
+    }
+
+    if (options.cancel !== false) {
+      stopSpeak();
+    }
+    const mySeq = speakSeqId;
+    const settings = window.PINYIN_STORAGE.getState().settings;
+    const desiredRate = options.rate || settings.rate || 0.85;
+    const playbackRate = desiredRate <= 0.72 ? 0.84 : desiredRate >= 0.95 ? 1.08 : 1.0;
+
+    // 在 http/https 下优先用 Web Audio API 播放，彻底规避 iOS Safari Range 与 autoplay 拦截
+    const ctx = isHttpOrigin ? getCtx() : null;
+    if (ctx) {
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      loadDecodedBuffer(url)
+        .then((audioBuf) => {
+          if (mySeq !== speakSeqId) return;
+          const runPlay = () => {
+            if (mySeq !== speakSeqId) return;
+            const src = ctx.createBufferSource();
+            src.buffer = audioBuf;
+            src.playbackRate.value = playbackRate;
+            src.connect(ctx.destination);
+            activeSourceNode = src;
+
+            if (options.onStart) options.onStart();
+            src.onended = () => {
+              if (activeSourceNode === src) activeSourceNode = null;
+              if (mySeq === speakSeqId && options.onEnd) options.onEnd();
+            };
+            src.start(0);
+          };
+
+          if (ctx.state === 'suspended') {
+            ctx.resume().then(runPlay).catch(() => {
+              playViaHtmlAudio(url, playbackRate, mySeq, fallbackText, options);
+            });
+          } else {
+            runPlay();
+          }
+        })
+        .catch(() => {
+          if (mySeq === speakSeqId) {
+            playViaHtmlAudio(url, playbackRate, mySeq, fallbackText, options);
+          }
+        });
+      return;
+    }
+
+    // file:// 本地双击打开直接用复用的 <audio> 元素播放
+    playViaHtmlAudio(url, playbackRate, mySeq, fallbackText, options);
   }
 
   function speak(text, opts) {
@@ -192,7 +338,6 @@ window.PINYIN_AUDIO = (function () {
     }
   }
 
-  // 顺序朗读多段（每段支持 { clip, text, delay, rate }，有本地 MP3 自动优先播）
   function speakSequence(items, onDone) {
     stopSpeak();
     const mySeq = speakSeqId;
@@ -207,7 +352,7 @@ window.PINYIN_AUDIO = (function () {
       const item = items[idx++];
       const text = typeof item === 'string' ? item : item.text;
       const clip = typeof item === 'object' ? item.clip : null;
-      const delay = typeof item === 'object' && item.delay ? item.delay : 140;
+      const delay = typeof item === 'object' && item.delay ? item.delay : 120;
       const rate = typeof item === 'object' && item.rate ? item.rate : undefined;
 
       if (typeof item === 'object' && item.onBefore) item.onBefore();
@@ -230,19 +375,16 @@ window.PINYIN_AUDIO = (function () {
     return String(id).replace(/ü/g, 'v').replace(/[^a-zA-Z0-9_]/g, '_');
   }
 
-  // 精准朗读单个拼音字母
   function speakLetter(letterObj, opts) {
     if (!letterObj) return;
     playClip('letter_' + safeKey(letterObj.id), letterObj.ttsChar, opts);
   }
 
-  // 精准朗读示例词语
   function speakWord(letterObj, opts) {
     if (!letterObj) return;
     playClip('word_' + safeKey(letterObj.id), letterObj.wordTts || letterObj.word, opts);
   }
 
-  // 精准朗读顺口溜儿歌
   function speakRhyme(letterObj, opts) {
     if (!letterObj || !letterObj.rhyme) return;
     const escaped = letterObj.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -368,6 +510,7 @@ window.PINYIN_AUDIO = (function () {
     getPackCount,
     isAudioPackEnabled,
     safeKey,
+    unlockAudio,
     playClip,
     speak,
     stopSpeak,
