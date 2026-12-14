@@ -63,6 +63,40 @@ window.PINYIN_PARENT = (function () {
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
     let confirmReset = false;
+    let offlineInfo = { cached: 0, total: A.getPackCount(), loading: true, downloading: A.isDownloadingAll() };
+
+    if (A.getCacheProgress) {
+      A.getCacheProgress().then((res) => {
+        offlineInfo = { ...offlineInfo, cached: res.cached, total: res.total, loading: false };
+        updateOfflineBox();
+      });
+    }
+
+    function updateOfflineBox() {
+      const statusEl = backdrop.querySelector('#offline-cache-status');
+      const barEl = backdrop.querySelector('#offline-cache-bar');
+      const btnEl = backdrop.querySelector('#btn-download-all');
+      if (!statusEl || !barEl || !btnEl) return;
+      const pct = offlineInfo.total > 0 ? Math.min(100, Math.round((offlineInfo.cached / offlineInfo.total) * 100)) : 0;
+      barEl.style.width = pct + '%';
+      if (offlineInfo.loading) {
+        statusEl.textContent = '正在检查本机已离线保存的语音数量...';
+      } else if (offlineInfo.cached >= offlineInfo.total && offlineInfo.total > 0) {
+        statusEl.textContent = `✅ 全部 ${offlineInfo.total} 条语音已离线保存，断网也能畅玩！`;
+        btnEl.textContent = '✅ 已全部离线就绪';
+        btnEl.disabled = true;
+        btnEl.style.opacity = '0.75';
+      } else if (offlineInfo.downloading) {
+        statusEl.textContent = `⏳ 正在下载离线语音：${offlineInfo.cached} / ${offlineInfo.total}（${pct}%）`;
+        btnEl.textContent = `下载中 ${pct}%...`;
+        btnEl.disabled = true;
+      } else {
+        statusEl.textContent = `已离线保存 ${offlineInfo.cached} / ${offlineInfo.total} 条（出门/坐飞机前点右侧一键缓存）`;
+        btnEl.textContent = '📥 一键缓存全部语音';
+        btnEl.disabled = false;
+        btnEl.style.opacity = '1';
+      }
+    }
 
     function renderPanel() {
       const st = S.getState();
@@ -103,6 +137,23 @@ window.PINYIN_PARENT = (function () {
               <button class="seg-btn ${set.useAudioPack === false ? 'active' : ''}" data-pack="0">仅系统语音</button>
             </div>
           </div>
+
+          ${A.getPackCount() > 0 ? `
+            <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:10px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div>
+                  <div class="setting-label">📥 断网全离线缓存</div>
+                  <div class="setting-sub" id="offline-cache-status">正在检查本机已离线保存的语音数量...</div>
+                </div>
+                <button class="toy-btn leaf" id="btn-download-all" style="min-height:42px;padding:8px 16px;font-size:14px;">
+                  📥 一键缓存全部语音
+                </button>
+              </div>
+              <div style="width:100%;height:10px;border-radius:999px;background:#E6EFFA;overflow:hidden;">
+                <div id="offline-cache-bar" style="width:0%;height:100%;background:linear-gradient(90deg,#52C462,#38B6FF);transition:width 0.25s ease;"></div>
+              </div>
+            </div>
+          ` : ''}
 
           <div class="setting-row">
             <div>
@@ -209,6 +260,25 @@ window.PINYIN_PARENT = (function () {
           renderPanel();
         });
       });
+
+      const dlBtn = backdrop.querySelector('#btn-download-all');
+      if (dlBtn && A.downloadAllOffline) {
+        updateOfflineBox();
+        dlBtn.addEventListener('click', () => {
+          if (offlineInfo.downloading) return;
+          offlineInfo.downloading = true;
+          updateOfflineBox();
+          A.downloadAllOffline((prog) => {
+            offlineInfo.cached = prog.cached;
+            offlineInfo.total = prog.total;
+            offlineInfo.downloading = !prog.done;
+            updateOfflineBox();
+            if (prog.done && prog.cached >= prog.total) {
+              A.playSuccess();
+            }
+          });
+        });
+      }
 
       const vSelect = backdrop.querySelector('#voice-select');
       vSelect.addEventListener('change', () => {
