@@ -1,25 +1,37 @@
 /* ==========================================================================
-   拼音探险岛 - 语音朗读与童趣合成音效引擎（全面兼容 iPad / iPhone Safari）
-   1. 首次触摸自动解锁 AudioContext，彻底解决 iOS/iPadOS 自动播放静音限制
-   2. 在 http/https 下通过 fetch + Web Audio decodeAudioData 播放离线 MP3
-      （彻底绕开 iPad Safari <audio> + Service Worker Range 请求无声的坑！）
-   3. 在 file:// 双击打开时自动降级为复用单个 <audio> 实例，无 CORS 报错
-   4. 未覆盖文本兜底 Web Speech API 中文语音 + Web Audio 合成童趣音效
+   拼音探险岛 - 语音朗读与童趣合成音效引擎（iPad / iPhone Safari 终极兼容版）
+   1. 开启 navigator.audioSession.type = 'playback'（iPad 静音模式下依然响亮！）
+   2. 首次轻触同步解锁单一复用 <audio> 元素 + AudioContext
+   3. 在 http/https 下通过 fetch -> Blob URL 喂给单一 <audio> 播放：
+      - 绕开 iPad Safari <audio> + Service Worker Range 分片无声 Bug
+      - 绕开 iPad 静音模式下 Web Audio 被静音的问题
+      - 绕开 setTimeout / 连续朗读时新建 new Audio() 被拦截的问题
    ========================================================================== */
 
 window.PINYIN_AUDIO = (function () {
+  const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
+  const isHttpOrigin = /^https?:$/.test(window.location.protocol);
+
   let audioCtx = null;
-  let audioUnlocked = false;
+  let ctxUnlocked = false;
+  let unlockAttempted = false;
+  let sharedAudioEl = null;
+  let activeSourceNode = null;
   let zhVoices = [];
   let speakSeqId = 0;
 
-  let activeSourceNode = null;
-  let activeAudioEl = null;
-  let sharedAudioEl = null;
+  const blobUrlCache = new Map();
+  const pendingBlobFetches = new Map();
 
-  const decodedBuffers = new Map();
-  const pendingDecodes = new Map();
-  const isHttpOrigin = /^https?:$/.test(window.location.protocol);
+  // iPadOS / iOS 17+ 强制设为媒体播放模式（忽略控制中心铃铛静音）
+  function enablePlaybackSession() {
+    try {
+      if (navigator.audioSession && navigator.audioSession.type !== 'playback') {
+        navigator.audioSession.type = 'playback';
+      }
+    } catch (e) {}
+  }
+  enablePlaybackSession();
 
   function getCtx() {
     if (!audioCtx) {
@@ -34,7 +46,7 @@ window.PINYIN_AUDIO = (function () {
 
   function getSharedAudio() {
     if (!sharedAudioEl) {
-      sharedAudioEl = new Audio();
+      sharedAudioEl = document.createElement('audio');
       sharedAudioEl.preload = 'auto';
       sharedAudioEl.setAttribute('playsinline', '');
       sharedAudioEl.setAttribute('webkit-playsinline', '');
@@ -42,10 +54,12 @@ window.PINYIN_AUDIO = (function () {
     return sharedAudioEl;
   }
 
-  // 在 iPad / iPhone Safari 上，必须在首次用户触摸时同步解锁 AudioContext
+  // 在 iPad / iPhone Safari 上，首次轻触同时解锁单一 <audio> 和 AudioContext
   function unlockAudio() {
+    enablePlaybackSession();
+
     const ctx = getCtx();
-    if (ctx && !audioUnlocked) {
+    if (ctx && !ctxUnlocked) {
       try {
         if (ctx.state === 'suspended') ctx.resume().catch(() => {});
         const silentBuf = ctx.createBuffer(1, 1, 22050);
@@ -53,10 +67,22 @@ window.PINYIN_AUDIO = (function () {
         src.buffer = silentBuf;
         src.connect(ctx.destination);
         src.start(0);
-        audioUnlocked = true;
+        ctxUnlocked = true;
       } catch (e) {}
     } else if (ctx && ctx.state === 'suspended') {
       ctx.resume().catch(() => {});
+    }
+
+    if (!unlockAttempted) {
+      unlockAttempted = true;
+      const el = getSharedAudio();
+      if (!el.src) {
+        try {
+          el.src = SILENT_WAV;
+          const p = el.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (e) {}
+      }
     }
   }
 
@@ -91,7 +117,7 @@ window.PINYIN_AUDIO = (function () {
     return files[clipKey] ? ('./audio/' + files[clipKey]) : null;
   }
 
-  // ---- 语音列表加载与优选 ----
+  // ---- 系统中文语音（仅作未覆盖句子的兜底） ----
   function refreshVoices() {
     if (!('speechSynthesis' in window)) return [];
     const all = window.speechSynthesis.getVoices() || [];
@@ -137,99 +163,83 @@ window.PINYIN_AUDIO = (function () {
       } catch (e) {}
       activeSourceNode = null;
     }
-    if (activeAudioEl) {
+    if (sharedAudioEl) {
       try {
-        activeAudioEl.onended = null;
-        activeAudioEl.onerror = null;
-        activeAudioEl.pause();
+        sharedAudioEl.onended = null;
+        sharedAudioEl.onerror = null;
+        sharedAudioEl.onplay = null;
+        sharedAudioEl.pause();
       } catch (e) {}
-      activeAudioEl = null;
     }
     if ('speechSynthesis' in window) {
       try { window.speechSynthesis.cancel(); } catch (e) {}
     }
   }
 
-  // 兼容老版 iPadOS Safari 的 decodeAudioData 回调/Promise 双写法
-  function decodeAudioCompat(ctx, arrayBuf) {
-    return new Promise((resolve, reject) => {
-      try {
-        const res = ctx.decodeAudioData(
-          arrayBuf.slice(0),
-          (decoded) => resolve(decoded),
-          (err) => reject(err || new Error('decode failed'))
-        );
-        if (res && typeof res.then === 'function') {
-          res.then(resolve).catch(reject);
-        }
-      } catch (e) {
-        reject(e);
-      }
-    });
-  }
-
-  function loadDecodedBuffer(url) {
-    if (decodedBuffers.has(url)) {
-      return Promise.resolve(decodedBuffers.get(url));
-    }
-    if (pendingDecodes.has(url)) {
-      return pendingDecodes.get(url);
-    }
-    const ctx = getCtx();
-    if (!ctx) return Promise.reject(new Error('No AudioContext'));
+  // 把远程/缓存 MP3 转为本地内存 Blob URL，彻底避开 Safari Range 请求问题
+  function getBlobUrl(url) {
+    if (!isHttpOrigin) return Promise.resolve(url);
+    if (blobUrlCache.has(url)) return Promise.resolve(blobUrlCache.get(url));
+    if (pendingBlobFetches.has(url)) return pendingBlobFetches.get(url);
 
     const p = fetch(url)
       .then((resp) => {
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        return resp.arrayBuffer();
+        return resp.blob();
       })
-      .then((buf) => decodeAudioCompat(ctx, buf))
-      .then((audioBuf) => {
-        decodedBuffers.set(url, audioBuf);
-        pendingDecodes.delete(url);
-        return audioBuf;
+      .then((blob) => {
+        const mp3Blob = blob.type ? blob : new Blob([blob], { type: 'audio/mpeg' });
+        const objUrl = URL.createObjectURL(mp3Blob);
+        blobUrlCache.set(url, objUrl);
+        pendingBlobFetches.delete(url);
+        return objUrl;
       })
       .catch((err) => {
-        pendingDecodes.delete(url);
+        pendingBlobFetches.delete(url);
         throw err;
       });
 
-    pendingDecodes.set(url, p);
+    pendingBlobFetches.set(url, p);
     return p;
   }
 
-  function playViaHtmlAudio(url, playbackRate, mySeq, fallbackText, options) {
-    const audio = getSharedAudio();
-    audio.onended = null;
-    audio.onerror = null;
-    audio.pause();
-    audio.src = url;
-    audio.playbackRate = playbackRate;
-    activeAudioEl = audio;
+  function playSrcOnSharedAudio(srcUrl, playbackRate, mySeq, fallbackText, options) {
+    if (mySeq !== speakSeqId) return;
+    enablePlaybackSession();
+    const el = getSharedAudio();
+    el.onended = null;
+    el.onerror = null;
+    el.onplay = null;
+    el.pause();
+    if (el.src !== srcUrl) {
+      el.src = srcUrl;
+    } else {
+      try { el.currentTime = 0; } catch (e) {}
+    }
+    try { el.playbackRate = playbackRate; } catch (e) {}
+    el.volume = 1;
 
     let finished = false;
     function done() {
       if (finished) return;
       finished = true;
-      if (activeAudioEl === audio) activeAudioEl = null;
       if (mySeq === speakSeqId && options.onEnd) options.onEnd();
     }
 
-    audio.onplay = () => {
+    el.onplay = () => {
+      unlockAttempted = true;
       if (mySeq === speakSeqId && options.onStart) options.onStart();
     };
-    audio.onended = done;
-    audio.onerror = () => {
-      if (activeAudioEl === audio) activeAudioEl = null;
+    el.onended = done;
+    el.onerror = () => {
       if (mySeq === speakSeqId) {
         speak(fallbackText, { ...options, cancel: false });
       }
     };
 
-    const p = audio.play();
+    const p = el.play();
     if (p && typeof p.catch === 'function') {
       p.catch(() => {
-        if (activeAudioEl === audio) activeAudioEl = null;
         if (mySeq === speakSeqId) {
           speak(fallbackText, { ...options, cancel: false });
         }
@@ -237,7 +247,7 @@ window.PINYIN_AUDIO = (function () {
     }
   }
 
-  // 播放离线 MP3 片段（http/https 走 Web Audio 解码播放，100% 解决 iPad Safari 无声）
+  // 播放离线 MP3 片段
   function playClip(clipKey, fallbackText, opts) {
     const options = opts || {};
     const url = getClipUrl(clipKey);
@@ -254,49 +264,24 @@ window.PINYIN_AUDIO = (function () {
     const desiredRate = options.rate || settings.rate || 0.85;
     const playbackRate = desiredRate <= 0.72 ? 0.84 : desiredRate >= 0.95 ? 1.08 : 1.0;
 
-    // 在 http/https 下优先用 Web Audio API 播放，彻底规避 iOS Safari Range 与 autoplay 拦截
-    const ctx = isHttpOrigin ? getCtx() : null;
-    if (ctx) {
-      if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
-      }
-      loadDecodedBuffer(url)
-        .then((audioBuf) => {
-          if (mySeq !== speakSeqId) return;
-          const runPlay = () => {
-            if (mySeq !== speakSeqId) return;
-            const src = ctx.createBufferSource();
-            src.buffer = audioBuf;
-            src.playbackRate.value = playbackRate;
-            src.connect(ctx.destination);
-            activeSourceNode = src;
-
-            if (options.onStart) options.onStart();
-            src.onended = () => {
-              if (activeSourceNode === src) activeSourceNode = null;
-              if (mySeq === speakSeqId && options.onEnd) options.onEnd();
-            };
-            src.start(0);
-          };
-
-          if (ctx.state === 'suspended') {
-            ctx.resume().then(runPlay).catch(() => {
-              playViaHtmlAudio(url, playbackRate, mySeq, fallbackText, options);
-            });
-          } else {
-            runPlay();
-          }
-        })
-        .catch(() => {
-          if (mySeq === speakSeqId) {
-            playViaHtmlAudio(url, playbackRate, mySeq, fallbackText, options);
-          }
-        });
+    // 命中内存 Blob 缓存时同步启动播放（满足最严格的 Safari 手势要求）
+    if (!isHttpOrigin) {
+      playSrcOnSharedAudio(url, playbackRate, mySeq, fallbackText, options);
+      return;
+    }
+    if (blobUrlCache.has(url)) {
+      playSrcOnSharedAudio(blobUrlCache.get(url), playbackRate, mySeq, fallbackText, options);
       return;
     }
 
-    // file:// 本地双击打开直接用复用的 <audio> 元素播放
-    playViaHtmlAudio(url, playbackRate, mySeq, fallbackText, options);
+    getBlobUrl(url)
+      .then((blobUrl) => {
+        playSrcOnSharedAudio(blobUrl, playbackRate, mySeq, fallbackText, options);
+      })
+      .catch(() => {
+        // 如果 fetch 失败，回退直接设置原始 URL 再兜底 TTS
+        playSrcOnSharedAudio(url, playbackRate, mySeq, fallbackText, options);
+      });
   }
 
   function speak(text, opts) {
@@ -343,6 +328,14 @@ window.PINYIN_AUDIO = (function () {
     const mySeq = speakSeqId;
     let idx = 0;
 
+    // 预先并行把后续片段拉进 Blob 缓存，连续播放 0 停顿
+    items.forEach((it) => {
+      if (it && typeof it === 'object' && it.clip) {
+        const u = getClipUrl(it.clip);
+        if (u && isHttpOrigin) getBlobUrl(u).catch(() => {});
+      }
+    });
+
     function next() {
       if (mySeq !== speakSeqId) return;
       if (idx >= items.length) {
@@ -352,7 +345,7 @@ window.PINYIN_AUDIO = (function () {
       const item = items[idx++];
       const text = typeof item === 'string' ? item : item.text;
       const clip = typeof item === 'object' ? item.clip : null;
-      const delay = typeof item === 'object' && item.delay ? item.delay : 120;
+      const delay = typeof item === 'object' && item.delay ? item.delay : 100;
       const rate = typeof item === 'object' && item.rate ? item.rate : undefined;
 
       if (typeof item === 'object' && item.onBefore) item.onBefore();
